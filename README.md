@@ -4,17 +4,24 @@ A PowerShell tool that extracts media database IDs (IMDB, TMDB, TVDB) from MKV m
 
 ## The Problem
 
-Media management tools like MCEBuddy need database IDs to properly identify TV shows and movies, especially for series with reboots (like Battlestar Galactica 1978 vs 2003). While tools like Sonarr and Radarr embed these IDs in MKV metadata, they use tag names that MCEBuddy doesn't recognize.
+Media management tools like MCEBuddy need database IDs to properly identify TV shows and movies, especially for series with reboots (like Battlestar Galactica 1978 vs 2003). 
 
-**This tool bridges that gap** by reading IDs from various sources and writing them in a format MCEBuddy understands.
+Some MKV files already contain these IDs in their metadata (from various sources like scene releases, other tools, or media servers), but they use tag names that MCEBuddy doesn't recognize. Other files may not have the metadata at all.
+
+**This tool bridges that gap** by:
+1. Reading existing IDs from MKV metadata (if present)
+2. Falling back to parsing IDs from filenames (if configured in Sonarr/Radarr)
+3. Writing them as standardized tags that MCEBuddy understands
 
 ## Features
 
-- Extracts IMDB, TMDB, and TVDB IDs from MKV metadata
+- Extracts IMDB, TMDB, and TVDB IDs from existing MKV metadata
 - Falls back to parsing filenames if metadata is missing
-- Writes standardized tags (`IMDBID`, `TMDBID`, `TVDBID`) that MCEBuddy recognizes
+- **MKV files**: Writes standardized tags (`IMDBID`, `TMDBID`, `TVDBID`) directly to file
+- **Non-MKV files** (MP4, AVI, etc.): Creates NFO sidecar file for MCEBuddy
 - Works in non-interactive environments (services, scheduled tasks)
 - Supports batch processing of multiple files
+- Handles files with partial metadata (some IDs present, others missing)
 
 ## Requirements
 
@@ -26,8 +33,8 @@ Media management tools like MCEBuddy need database IDs to properly identify TV s
 
 ### Optional
 
-- **Sonarr** - For TV show management with proper naming
-- **Radarr** - For movie management with proper naming
+- **Sonarr** - For TV show management (can add IDs to filenames as fallback)
+- **Radarr** - For movie management (can add IDs to filenames as fallback)
 - **MCEBuddy** - For automated video processing
 
 ## Installation
@@ -38,7 +45,7 @@ Media management tools like MCEBuddy need database IDs to properly identify TV s
    winget install Microsoft.PowerShell
    
    # Install MKVToolNix (if not already installed)
-   winget install MKVToolNix.MKVToolNix
+   winget install MoritzBunkus.MKVToolNix
    ```
 
 2. **Download the Script**
@@ -47,7 +54,7 @@ Media management tools like MCEBuddy need database IDs to properly identify TV s
    New-Item -ItemType Directory -Path "C:\Scripts" -Force
    
    # Download the script (or copy manually)
-   Invoke-WebRequest -Uri "https://raw.githubusercontent.com/YOUR_USERNAME/mkv-media-id-tagger/main/Add-MediaIdTags.ps1" -OutFile "C:\Scripts\Add-MediaIdTags.ps1"
+   Invoke-WebRequest -Uri "https://raw.githubusercontent.com/SamMcFly/mkv-media-id-tagger/main/Add-MediaIdTags.ps1" -OutFile "C:\Scripts\Add-MediaIdTags.ps1"
    ```
 
 3. **Verify Installation**
@@ -114,9 +121,11 @@ PreMetaCustomCommandShowWindow=false
 
 The script runs at `PreMeta` (before metadata extraction) so MCEBuddy reads the newly-written tags when it analyzes the file.
 
-## Sonarr / Radarr Configuration
+## Sonarr / Radarr Configuration (Optional)
 
-For the filename fallback to work, configure your *arr apps to include media IDs in filenames.
+If your MKV files don't have media IDs in their metadata, you can configure Sonarr/Radarr to include IDs in filenames as a fallback source.
+
+> **Note:** This is only needed if your files don't already have IDs embedded in their MKV metadata. Many scene releases and other sources already include this metadata.
 
 ### Sonarr - Episode Naming
 
@@ -163,7 +172,7 @@ The Matrix (1999) {TMDBID=603} {IMDBID=tt0133093}.mkv
 │                    MKV Media ID Tagger                       │
 ├─────────────────────────────────────────────────────────────┤
 │                                                              │
-│  1. READ METADATA                                            │
+│  1. READ METADATA (MKV files only)                          │
 │     ├── mkvmerge -J (JSON output)                           │
 │     └── mkvextract tags (XML output)                        │
 │                                                              │
@@ -178,36 +187,72 @@ The Matrix (1999) {TMDBID=603} {IMDBID=tt0133093}.mkv
 │     ├── Parse filename for {TVDBID=xxx}                     │
 │     └── Also checks parent folder name                      │
 │                                                              │
-│  4. WRITE STANDARDIZED TAGS                                  │
-│     └── mkvpropedit --tags global:tags.xml                  │
-│         ├── IMDBID=tt0407362                                │
-│         ├── TMDBID=1972                                     │
-│         └── TVDBID=73545                                    │
+│  4. WRITE OUTPUT                                             │
+│     ├── MKV files: mkvpropedit --tags global:tags.xml       │
+│     │   ├── IMDBID=tt0407362                                │
+│     │   ├── TMDBID=1972                                     │
+│     │   └── TVDBID=73545                                    │
+│     │                                                        │
+│     └── Non-MKV files: Create .nfo sidecar                  │
+│         └── <episodedetails> or <movie> XML format          │
 │                                                              │
 └─────────────────────────────────────────────────────────────┘
+```
+
+## Output Formats
+
+### MKV Files
+Tags are written directly to the MKV container using `mkvpropedit`. MCEBuddy reads these tags during its metadata extraction phase.
+
+### Non-MKV Files (MP4, AVI, TS, etc.)
+An NFO sidecar file is created with the same name as the video file. For example:
+- `Movie.mp4` → `Movie.nfo`
+
+**TV Show NFO format:**
+```xml
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<episodedetails>
+  <imdbid>tt0407362</imdbid>
+  <tmdbid>1972</tmdbid>
+  <tvdbid>73545</tvdbid>
+</episodedetails>
+```
+
+**Movie NFO format:**
+```xml
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<movie>
+  <imdbid>tt0133093</imdbid>
+  <tmdbid>603</tmdbid>
+</movie>
 ```
 
 ## Supported ID Formats
 
 ### In Metadata
 
-| Format | Example |
-|--------|---------|
-| `IMDB: tt0407362` | Standard IMDB format |
-| `TMDB: tv/1972` | TMDB with type prefix |
-| `TMDB: 1972` | TMDB without prefix |
-| `TVDB: 73545` | Standard TVDB format |
+The script reads IDs from existing MKV metadata. These may have been embedded by various sources including scene releases, media servers, or other tools.
 
-### In Filenames
+| Format | Example | Notes |
+|--------|---------|-------|
+| `IMDB: tt0407362` | Standard IMDB tag | Common in scene releases |
+| `IMDB            : tt0407362` | With spacing | MediaInfo display format |
+| `TMDB: tv/1972` | TMDB with type prefix | |
+| `TMDB: 1972` | TMDB without prefix | |
+| `TVDB: 73545` | Standard TVDB tag | |
 
-| Format | Example |
-|--------|---------|
-| `{IMDBID=tt0407362}` | Sonarr/Radarr format |
-| `{TMDBID=1972}` | Sonarr/Radarr format |
-| `{TVDBID=73545}` | Sonarr/Radarr format |
-| `{imdb-tt0407362}` | Alternative format |
-| `{tmdb-1972}` | Alternative format |
-| `{tvdb-73545}` | Alternative format |
+### In Filenames (Fallback)
+
+If IDs aren't found in metadata, the script parses the filename and parent folder.
+
+| Format | Example | Notes |
+|--------|---------|-------|
+| `{IMDBID=tt0407362}` | Sonarr/Radarr format | Recommended |
+| `{TMDBID=1972}` | Sonarr/Radarr format | Recommended |
+| `{TVDBID=73545}` | Sonarr/Radarr format | Recommended |
+| `{imdb-tt0407362}` | Alternative format | Also supported |
+| `{tmdb-1972}` | Alternative format | Also supported |
+| `{tvdb-73545}` | Alternative format | Also supported |
 
 ## Troubleshooting
 

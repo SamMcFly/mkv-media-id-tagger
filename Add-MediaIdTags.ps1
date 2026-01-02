@@ -1,13 +1,15 @@
 <#
 .SYNOPSIS
-    Reads IMDB, TMDB, and TVDB IDs from MKV metadata and adds them as standardized tags.
+    Reads IMDB, TMDB, and TVDB IDs from media files and adds them as standardized tags.
 
 .DESCRIPTION
-    This script extracts media database IDs from existing MKV metadata and adds/updates
-    them as standardized tags (IMDB_ID, TMDB_ID, TVDB_ID) using mkvpropedit.
+    This script extracts media database IDs from existing file metadata or filenames
+    and writes them in a format MCEBuddy understands:
+    - MKV files: Writes tags directly using mkvpropedit
+    - Other formats: Creates NFO sidecar file
 
 .PARAMETER InputFile
-    Path to the MKV file to process.
+    Path to the media file to process.
 
 .PARAMETER MkvToolNixPath
     Path to MKVToolNix installation folder. Defaults to auto-detection.
@@ -19,11 +21,10 @@
     .\Add-MediaIdTags.ps1 -InputFile "D:\TV\Battlestar Galactica (2003)\S01E01.mkv"
 
 .EXAMPLE
-    Get-ChildItem "D:\TV\*.mkv" -Recurse | .\Add-MediaIdTags.ps1
+    .\Add-MediaIdTags.ps1 -InputFile "D:\Movies\The Matrix (1999).mp4"
 
 .EXAMPLE
-    # Process all MKV files in a folder
-    Get-ChildItem "D:\Movies\*.mkv" | ForEach-Object { .\Add-MediaIdTags.ps1 -InputFile $_.FullName }
+    Get-ChildItem "D:\TV\*" -Include *.mkv,*.mp4,*.avi -Recurse | .\Add-MediaIdTags.ps1
 #>
 
 [CmdletBinding(SupportsShouldProcess)]
@@ -40,6 +41,7 @@ begin {
     # Find MKVToolNix
     $mkvPropeditExe = $null
     $mkvExtractExe = $null
+    $mkvMergeExe = $null
     
     # Build search paths, handling null values safely
     $mkvCommand = Get-Command "mkvpropedit.exe" -ErrorAction SilentlyContinue
@@ -55,25 +57,24 @@ begin {
     foreach ($path in $searchPaths) {
         $propedit = Join-Path $path "mkvpropedit.exe"
         $extract = Join-Path $path "mkvextract.exe"
+        $merge = Join-Path $path "mkvmerge.exe"
         
         if ((Test-Path $propedit) -and (Test-Path $extract)) {
             $mkvPropeditExe = $propedit
             $mkvExtractExe = $extract
+            if (Test-Path $merge) {
+                $mkvMergeExe = $merge
+            }
             break
         }
     }
 
     if (-not $mkvPropeditExe) {
-        throw "MKVToolNix not found. Please install it or specify -MkvToolNixPath."
+        Write-Warning "MKVToolNix not found. MKV tagging will not be available."
+        Write-Warning "NFO sidecar files will still be created for non-MKV files."
     }
-
-    Write-Host "Using MKVToolNix from: $(Split-Path $mkvPropeditExe -Parent)" -ForegroundColor Cyan
-    
-    # Get mkvmerge path (same directory as mkvpropedit)
-    $mkvMergeExe = Join-Path (Split-Path $mkvPropeditExe -Parent) "mkvmerge.exe"
-    if (-not (Test-Path $mkvMergeExe)) {
-        Write-Warning "mkvmerge not found - will use mkvextract only"
-        $mkvMergeExe = $null
+    else {
+        Write-Host "Using MKVToolNix from: $(Split-Path $mkvPropeditExe -Parent)" -ForegroundColor Cyan
     }
 }
 
@@ -84,6 +85,9 @@ process {
     }
 
     $fileName = Split-Path $InputFile -Leaf
+    $fileExtension = [System.IO.Path]::GetExtension($InputFile).ToLower()
+    $isMkv = $fileExtension -eq ".mkv"
+    
     Write-Host "`n========================================" -ForegroundColor DarkGray
     Write-Host "Processing: $fileName" -ForegroundColor Yellow
     Write-Host "========================================" -ForegroundColor DarkGray
@@ -91,8 +95,8 @@ process {
     # Collect all metadata from multiple sources
     $metadataText = ""
 
-    # Method 1: mkvmerge -J (JSON output - very reliable, no hanging)
-    if ($mkvMergeExe) {
+    # Method 1: mkvmerge -J (JSON output - for MKV files)
+    if ($isMkv -and $mkvMergeExe) {
         Write-Host "  Reading metadata with mkvmerge..." -ForegroundColor Gray
         try {
             $jsonOutput = & $mkvMergeExe -J "$InputFile" 2>&1 | Out-String
@@ -103,21 +107,26 @@ process {
         }
     }
 
-    # Method 2: mkvextract tags
-    Write-Host "  Reading metadata with mkvextract..." -ForegroundColor Gray
-    $tempTagsFile = [System.IO.Path]::GetTempFileName() -replace '\.tmp$', '.xml'
-    try {
-        $null = & $mkvExtractExe "$InputFile" tags "$tempTagsFile" 2>&1
-        if (Test-Path $tempTagsFile) {
-            $tagsContent = Get-Content $tempTagsFile -Raw -ErrorAction SilentlyContinue
-            if ($tagsContent) {
-                $metadataText += "`n" + $tagsContent
+    # Method 2: mkvextract tags (for MKV files)
+    if ($isMkv -and $mkvExtractExe) {
+        Write-Host "  Reading metadata with mkvextract..." -ForegroundColor Gray
+        $tempTagsFile = [System.IO.Path]::GetTempFileName() -replace '\.tmp$', '.xml'
+        try {
+            $null = & $mkvExtractExe "$InputFile" tags "$tempTagsFile" 2>&1
+            if (Test-Path $tempTagsFile) {
+                $tagsContent = Get-Content $tempTagsFile -Raw -ErrorAction SilentlyContinue
+                if ($tagsContent) {
+                    $metadataText += "`n" + $tagsContent
+                }
             }
         }
-    }
-    finally {
-        if (Test-Path $tempTagsFile) {
-            Remove-Item $tempTagsFile -Force -ErrorAction SilentlyContinue
+        catch {
+            Write-Warning "  mkvextract failed: $_"
+        }
+        finally {
+            if (Test-Path $tempTagsFile) {
+                Remove-Item $tempTagsFile -Force -ErrorAction SilentlyContinue
+            }
         }
     }
 
@@ -125,21 +134,21 @@ process {
     $idsToFind = @{
         "IMDB" = @{
             Patterns = @(
-                'IMDB\s*[:=]\s*(tt\d+)',              # IMDB: tt0407362
-                'IMDBID\s*[:=]\s*(tt\d+)',            # IMDBID: tt0407362
-                'IMDB_ID\s*[:=]\s*(tt\d+)',           # IMDB_ID: tt0407362
-                '\{imdb-(tt\d+)\}',                   # {imdb-tt0407362}
-                '<String>(tt\d+)</String>'            # XML tag
+                'IMDB\s*[:=]\s*(tt\d+)',
+                'IMDBID\s*[:=]\s*(tt\d+)',
+                'IMDB_ID\s*[:=]\s*(tt\d+)',
+                '\{imdb-(tt\d+)\}',
+                '<String>(tt\d+)</String>'
             )
             TagName = "IMDBID"
             Found = $null
         }
         "TMDB" = @{
             Patterns = @(
-                'TMDB\s*[:=]\s*(?:tv/|movie/)?(\d+)', # TMDB: tv/1972 or TMDB: 1972
+                'TMDB\s*[:=]\s*(?:tv/|movie/)?(\d+)',
                 'TMDBID\s*[:=]\s*(?:tv/|movie/)?(\d+)',
                 'TMDB_ID\s*[:=]\s*(?:tv/|movie/)?(\d+)',
-                '\{tmdb-(\d+)\}',                     # {tmdb-1972}
+                '\{tmdb-(\d+)\}',
                 '<Name>TMDB</Name>\s*<String>(?:tv/|movie/)?(\d+)</String>'
             )
             TagName = "TMDBID"
@@ -147,10 +156,10 @@ process {
         }
         "TVDB" = @{
             Patterns = @(
-                'TVDB\s*[:=]\s*(\d+)',                # TVDB: 73545
-                'TVDBID\s*[:=]\s*(\d+)',              # TVDBID: 73545
-                'TVDB_ID\s*[:=]\s*(\d+)',             # TVDB_ID: 73545
-                '\{tvdb-(\d+)\}',                     # {tvdb-73545}
+                'TVDB\s*[:=]\s*(\d+)',
+                'TVDBID\s*[:=]\s*(\d+)',
+                'TVDB_ID\s*[:=]\s*(\d+)',
+                '\{tvdb-(\d+)\}',
                 '<Name>TVDB</Name>\s*<String>(\d+)</String>'
             )
             TagName = "TVDBID"
@@ -170,7 +179,6 @@ process {
     }
 
     # Fallback: Parse filename for IDs not found in metadata
-    # Pattern: {Series Title} {TMDBID=1234} {IMDBID=tt1234567} {TVDBID=12345} - S01E01 - {Episode Title}
     $missingIds = $idsToFind.GetEnumerator() | Where-Object { -not $_.Value.Found }
     
     if ($missingIds) {
@@ -183,20 +191,20 @@ process {
         # Filename patterns for each ID type
         $filenamePatterns = @{
             "IMDB" = @(
-                '\{IMDBID[=:]?(tt\d+)\}',           # {IMDBID=tt0407362} or {IMDBID:tt0407362}
-                '\{imdb[=:-](tt\d+)\}',              # {imdb-tt0407362}
-                '\bIMDBID[=:](tt\d+)\b',             # IMDBID=tt0407362
-                '\(tt(\d{7,})\)'                     # (tt0407362) - bare IMDB in parens
+                '\{IMDBID[=:]?(tt\d+)\}',
+                '\{imdb[=:-](tt\d+)\}',
+                '\bIMDBID[=:](tt\d+)\b',
+                '\(tt(\d{7,})\)'
             )
             "TMDB" = @(
-                '\{TMDBID[=:]?(\d+)\}',              # {TMDBID=1972} or {TMDBID:1972}
-                '\{tmdb[=:-](\d+)\}',                # {tmdb-1972}
-                '\bTMDBID[=:](\d+)\b'                # TMDBID=1972
+                '\{TMDBID[=:]?(\d+)\}',
+                '\{tmdb[=:-](\d+)\}',
+                '\bTMDBID[=:](\d+)\b'
             )
             "TVDB" = @(
-                '\{TVDBID[=:]?(\d+)\}',              # {TVDBID=73545} or {TVDBID:73545}
-                '\{tvdb[=:-](\d+)\}',                # {tvdb-73545}
-                '\bTVDBID[=:](\d+)\b'                # TVDBID=73545
+                '\{TVDBID[=:]?(\d+)\}',
+                '\{tvdb[=:-](\d+)\}',
+                '\bTVDBID[=:](\d+)\b'
             )
         }
         
@@ -234,8 +242,13 @@ process {
         return
     }
 
-    # Build tags XML with all found IDs
-    $tagsXmlContent = @"
+    # Determine output method based on file type
+    if ($isMkv -and $mkvPropeditExe) {
+        # MKV: Write tags directly to file using mkvpropedit
+        Write-Host "  MKV file - writing tags to file" -ForegroundColor Cyan
+        
+        # Build tags XML with all found IDs
+        $tagsXmlContent = @"
 <?xml version="1.0" encoding="UTF-8"?>
 <Tags>
   <Tag>
@@ -244,46 +257,99 @@ process {
     </Targets>
 "@
 
-    foreach ($id in $foundIds) {
-        $tagsXmlContent += @"
+        foreach ($id in $foundIds) {
+            $tagsXmlContent += @"
 
     <Simple>
       <Name>$($id.Value.TagName)</Name>
       <String>$($id.Value.Found)</String>
     </Simple>
 "@
-    }
+        }
 
-    $tagsXmlContent += @"
+        $tagsXmlContent += @"
 
   </Tag>
 </Tags>
 "@
 
-    # Write tags to file
-    $tempXmlFile = [System.IO.Path]::GetTempFileName() -replace '\.tmp$', '.xml'
-    
-    try {
-        $tagsXmlContent | Out-File -FilePath $tempXmlFile -Encoding UTF8
-
-        $tagSummary = ($foundIds | ForEach-Object { "$($_.Value.TagName)=$($_.Value.Found)" }) -join ", "
+        # Write tags to file
+        $tempXmlFile = [System.IO.Path]::GetTempFileName() -replace '\.tmp$', '.xml'
         
-        if ($PSCmdlet.ShouldProcess($InputFile, "Add tags: $tagSummary")) {
-            Write-Host "  Adding tags: $tagSummary" -ForegroundColor Cyan
+        try {
+            $tagsXmlContent | Out-File -FilePath $tempXmlFile -Encoding UTF8
+
+            $tagSummary = ($foundIds | ForEach-Object { "$($_.Value.TagName)=$($_.Value.Found)" }) -join ", "
             
-            $result = & $mkvPropeditExe "$InputFile" --tags "global:$tempXmlFile" 2>&1
-            
-            if ($LASTEXITCODE -eq 0) {
-                Write-Host "  Successfully added tags!" -ForegroundColor Green
+            if ($PSCmdlet.ShouldProcess($InputFile, "Add MKV tags: $tagSummary")) {
+                Write-Host "  Adding tags: $tagSummary" -ForegroundColor Cyan
+                
+                $result = & $mkvPropeditExe "$InputFile" --tags "global:$tempXmlFile" 2>&1
+                
+                if ($LASTEXITCODE -eq 0) {
+                    Write-Host "  Successfully added MKV tags!" -ForegroundColor Green
+                }
+                else {
+                    Write-Warning "  Failed to add MKV tags: $result"
+                }
             }
-            else {
-                Write-Warning "  Failed to add tags: $result"
+        }
+        finally {
+            if (Test-Path $tempXmlFile) {
+                Remove-Item $tempXmlFile -Force -ErrorAction SilentlyContinue
             }
         }
     }
-    finally {
-        if (Test-Path $tempXmlFile) {
-            Remove-Item $tempXmlFile -Force -ErrorAction SilentlyContinue
+    else {
+        # Non-MKV (or MKVToolNix not available): Create NFO sidecar file for MCEBuddy
+        if (-not $isMkv) {
+            Write-Host "  Non-MKV file ($fileExtension) - creating NFO sidecar" -ForegroundColor Cyan
+        }
+        else {
+            Write-Host "  MKVToolNix not available - creating NFO sidecar" -ForegroundColor Cyan
+        }
+        
+        $nfoPath = [System.IO.Path]::ChangeExtension($InputFile, ".nfo")
+        
+        # Get IDs
+        $imdbId = ($foundIds | Where-Object { $_.Key -eq "IMDB" }).Value.Found
+        $tmdbId = ($foundIds | Where-Object { $_.Key -eq "TMDB" }).Value.Found
+        $tvdbId = ($foundIds | Where-Object { $_.Key -eq "TVDB" }).Value.Found
+        
+        # Determine if this is a movie or TV show based on TVDB presence
+        $isTV = $null -ne $tvdbId
+        
+        # Build NFO content (Kodi/MCEBuddy compatible format)
+        $nfoLines = @('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>')
+        
+        if ($isTV) {
+            $nfoLines += '<episodedetails>'
+            if ($imdbId) { $nfoLines += "  <imdbid>$imdbId</imdbid>" }
+            if ($tmdbId) { $nfoLines += "  <tmdbid>$tmdbId</tmdbid>" }
+            if ($tvdbId) { $nfoLines += "  <tvdbid>$tvdbId</tvdbid>" }
+            $nfoLines += '</episodedetails>'
+        }
+        else {
+            $nfoLines += '<movie>'
+            if ($imdbId) { $nfoLines += "  <imdbid>$imdbId</imdbid>" }
+            if ($tmdbId) { $nfoLines += "  <tmdbid>$tmdbId</tmdbid>" }
+            $nfoLines += '</movie>'
+        }
+        
+        $nfoContent = $nfoLines -join "`r`n"
+        
+        $tagSummary = ($foundIds | ForEach-Object { "$($_.Value.TagName)=$($_.Value.Found)" }) -join ", "
+        
+        if ($PSCmdlet.ShouldProcess($nfoPath, "Create NFO with: $tagSummary")) {
+            Write-Host "  Creating NFO: $tagSummary" -ForegroundColor Cyan
+            
+            try {
+                $nfoContent | Out-File -FilePath $nfoPath -Encoding UTF8 -Force
+                Write-Host "  Successfully created NFO: $(Split-Path $nfoPath -Leaf)" -ForegroundColor Green
+            }
+            catch {
+                Write-Warning "  Failed to create NFO: $_"
+            }
         }
     }
 }
