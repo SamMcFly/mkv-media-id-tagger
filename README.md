@@ -212,9 +212,9 @@ An NFO sidecar file is created with the same name as the video file. For example
 ```xml
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <episodedetails>
-  <imdbid>tt0407362</imdbid>
-  <tmdbid>1972</tmdbid>
-  <tvdbid>73545</tvdbid>
+  <uniqueid type="tvdb" default="true">73545</uniqueid>
+  <uniqueid type="tmdb">1972</uniqueid>
+  <uniqueid type="imdb">tt0407362</uniqueid>
 </episodedetails>
 ```
 
@@ -222,8 +222,8 @@ An NFO sidecar file is created with the same name as the video file. For example
 ```xml
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <movie>
-  <imdbid>tt0133093</imdbid>
-  <tmdbid>603</tmdbid>
+  <uniqueid type="tmdb" default="true">603</uniqueid>
+  <uniqueid type="imdb">tt0133093</uniqueid>
 </movie>
 ```
 

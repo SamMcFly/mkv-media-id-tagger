@@ -319,20 +319,40 @@ process {
         # Determine if this is a movie or TV show based on TVDB presence
         $isTV = $null -ne $tvdbId
         
-        # Build NFO content (Kodi/MCEBuddy compatible format)
+        # Determine default ID (prefer TVDB for TV, TMDB for movies, fall back to IMDB)
+        $defaultType = $null
+        if ($isTV -and $tvdbId) { $defaultType = "tvdb" }
+        elseif ($tmdbId) { $defaultType = "tmdb" }
+        elseif ($imdbId) { $defaultType = "imdb" }
+        
+        # Build NFO content (Kodi-compatible uniqueid format)
         $nfoLines = @('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>')
         
         if ($isTV) {
             $nfoLines += '<episodedetails>'
-            if ($imdbId) { $nfoLines += "  <imdbid>$imdbId</imdbid>" }
-            if ($tmdbId) { $nfoLines += "  <tmdbid>$tmdbId</tmdbid>" }
-            if ($tvdbId) { $nfoLines += "  <tvdbid>$tvdbId</tvdbid>" }
-            $nfoLines += '</episodedetails>'
         }
         else {
             $nfoLines += '<movie>'
-            if ($imdbId) { $nfoLines += "  <imdbid>$imdbId</imdbid>" }
-            if ($tmdbId) { $nfoLines += "  <tmdbid>$tmdbId</tmdbid>" }
+        }
+        
+        # Add uniqueid entries
+        if ($tvdbId) {
+            $default = if ($defaultType -eq "tvdb") { ' default="true"' } else { '' }
+            $nfoLines += "  <uniqueid type=`"tvdb`"$default>$tvdbId</uniqueid>"
+        }
+        if ($tmdbId) {
+            $default = if ($defaultType -eq "tmdb") { ' default="true"' } else { '' }
+            $nfoLines += "  <uniqueid type=`"tmdb`"$default>$tmdbId</uniqueid>"
+        }
+        if ($imdbId) {
+            $default = if ($defaultType -eq "imdb") { ' default="true"' } else { '' }
+            $nfoLines += "  <uniqueid type=`"imdb`"$default>$imdbId</uniqueid>"
+        }
+        
+        if ($isTV) {
+            $nfoLines += '</episodedetails>'
+        }
+        else {
             $nfoLines += '</movie>'
         }
         
